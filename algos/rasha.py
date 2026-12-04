@@ -1,77 +1,64 @@
-import math
-import numpy as np
+from bisect import insort
+from collections import deque
 from dataclasses import dataclass
+from typing import Literal
+
+import numpy as np
+
 from algos.base_opt import BaseOpt
+
 
 @dataclass
 class CandidateStats:
-    n: int
-    reward: float
+    n: int = 0
+    total_reward: float = 0.0
+    latest_reward: float = 0.0
 
-    def update(self, r: float) -> None:
+    def update(self, reward: float) -> None:
         self.n += 1
-        self.reward += r
+        self.total_reward += reward
+        self.latest_reward = reward
 
     @property
-    def average_reward(self) -> float:
-        return self.reward / self.n
-    
-def ucb1_sampler(keys: list[int], candidates: list[CandidateStats]) -> int:
-    unexplored = [k for k, c in zip(keys, candidates) if c.n == 0]
-    if unexplored:
-        return np.random.choice(unexplored)
+    def mean_reward(self) -> float:
+        return self.total_reward / self.n
 
-    total_n = sum(c.n for c in candidates)
-    ucb_values = [c.average_reward + math.sqrt(2 * math.log(total_n) / c.n) for c in candidates]
-    return keys[np.argmax(ucb_values)]
 
 class Level:
-    """
-    A rung in the halving procedure.
-    'capacity' indicates how many distinct configs we allow at this rung.
-    """
     def __init__(self, max_resource: int) -> None:
         self.max_resource = max_resource
-        self.candidates: dict[int, CandidateStats] = {}
+        self.ready: deque[int] = deque()
+        self.completed_scores: dict[int, float] = {}
+        self._ranked: list[tuple[float, int]] = []
+        self._promoted: set[int] = set()
+        self._eligible: deque[int] = deque()
+        self._scores_changed = False
 
-    def __setitem__(self, combination_idx: int, candidate_stats: CandidateStats) -> None:
-        self.candidates[combination_idx] = candidate_stats
-        
-    def __getitem__(self, combination_idx: int) -> CandidateStats:
-        return self.candidates[combination_idx]
-    
-    def __delitem__(self, combination_idx: int) -> None:
-        del self.candidates[combination_idx]
-    
-    def __len__(self) -> int:
-        return len(self.candidates)
+    def complete(self, arm: int, score: float) -> None:
+        self.completed_scores[arm] = score
+        insort(self._ranked, (-score, arm))
+        self._scores_changed = True
 
-    def candidates_with_maxed_resource(self) -> list[int]:
-        """
-        Returns the indices of candidates that have used up their resource.
-        """
-        return [idx for idx, stats in self.candidates.items() if stats.n >= self.max_resource]
+    def take_promotion(self, reduction_factor: int) -> int | None:
+        if self._scores_changed:
+            cutoff = len(self._ranked) // reduction_factor
+            self._eligible = deque(
+                arm for _, arm in self._ranked[:cutoff] if arm not in self._promoted
+            )
+            self._scores_changed = False
+        if not self._eligible:
+            return None
+        arm = self._eligible.popleft()
+        self._promoted.add(arm)
+        return arm
 
-    def candidates_in_progress(self) -> list[int]:
-        """
-        Returns the indices of candidates that are still in progress.
-        """
-        return [idx for idx, stats in self.candidates.items() if stats.n < self.max_resource]
+    def best(self) -> int | None:
+        return self._ranked[0][1] if self._ranked else None
 
-    def top_fraction(self, fraction: float) -> list[int]:
-        """
-        Returns the indices of the top fraction of candidates based on average reward.
-        """
-        candidates = self.candidates_with_maxed_resource()
-
-        if not candidates:
-            return []
-
-        sorted_candidates = sorted(candidates, key=lambda idx: self.candidates[idx].average_reward, reverse=True)
-        k = max(1, int(fraction * len(candidates)))
-        return sorted_candidates[:k]
 
 class LevelPromoter:
+    """Promotion-based ASHA scheduler with one pending resource unit per arm."""
+
     def __init__(
         self,
         min_resource: int,
@@ -79,149 +66,130 @@ class LevelPromoter:
         reduction_factor: int,
         early_stopping: int,
         num_combinations: int,
-        max_finished_candidates: int | None = None
+        max_finished_candidates: int | None = None,
+        *,
+        rng: np.random.Generator | None = None,
+        score_mode: Literal["mean", "latest"] = "mean",
     ) -> None:
-        """
-        min_resource: smallest resource for level 0
-        max_resource: largest resource for the last level
-        reduction_factor: e.g. 4
-        early_stopping: s
-        num_combinations: total arms
-        """
+        if not 0 < min_resource <= max_resource or reduction_factor < 2 or early_stopping < 0:
+            raise ValueError("invalid resource limits, reduction factor, or early stopping rate")
+        initial_resource = min_resource * reduction_factor**early_stopping
+        if initial_resource > max_resource:
+            raise ValueError("the first rung cannot exceed max_resource")
+        if max_finished_candidates is not None and max_finished_candidates < 1:
+            raise ValueError("max_finished_candidates must be positive")
+        if score_mode not in ("mean", "latest"):
+            raise ValueError("score_mode must be mean or latest")
 
+        self.resource_per_level = [initial_resource]
+        while self.resource_per_level[-1] < max_resource:
+            self.resource_per_level.append(min(self.resource_per_level[-1] * reduction_factor, max_resource))
+        self.levels = [Level(resource) for resource in self.resource_per_level]
         self.reduction_factor = reduction_factor
         self.max_finished_candidates = max_finished_candidates
-
-        max_level = int(math.floor(math.log(max_resource / min_resource, reduction_factor))) - early_stopping
-        self.num_levels = max_level + 1
-
-        self.resource_per_level = [
-            int(min_resource * (reduction_factor ** (i + early_stopping)))
-            for i in range(self.num_levels)
-        ]
-
-        self.levels = [Level(max_resource) for max_resource in self.resource_per_level]
-        # Tracks which rung each combination_idx is currently in (-1 means not in any rung)
-        self.current_levels = -1 * np.ones(num_combinations, dtype=int)
+        self.score_mode = score_mode
+        self.current_levels = np.full(num_combinations, -1, dtype=int)
+        self._stats: dict[int, CandidateStats] = {}
+        self._pending: set[int] = set()
+        rng = np.random.default_rng() if rng is None else rng
+        self._unstarted = deque(map(int, rng.permutation(num_combinations)))
         self.is_done = False
 
-    def _promote(self, combination_idx: int) -> None:
-        """
-        Move combination_idx up one level, if there's capacity.
-        """
-        old_level_idx = self.current_levels[combination_idx]
-        old_stats = self.levels[old_level_idx][combination_idx]
-        new_level_idx = old_level_idx + 1
-        del self.levels[old_level_idx][combination_idx]
-        self.levels[new_level_idx][combination_idx] = old_stats
-        self.current_levels[combination_idx] = new_level_idx
+    def _reserve(self, arm: int) -> int:
+        self._pending.add(arm)
+        return arm
 
-    def _init_to_zero(self, combination_idx: int) -> None:
-        """
-        Put combination_idx into rung 0 with an initial reward sample.
-        """
-        self.levels[0][combination_idx] = CandidateStats(n=0, reward=0.0)
-        self.current_levels[combination_idx] = 0
+    def sample(self) -> int | None:
+        """Reserve an arm or return None when waiting for feedback or exhausted."""
+        if self.is_done:
+            return None
+        if self.max_finished_candidates is not None:
+            if len(self.levels[-1].completed_scores) >= self.max_finished_candidates:
+                self.is_done = not self._pending
+                return None
 
-    def promote_if_eligible(self, combination_idx: int) -> None:
-        """
-        If current rung's resource is used up then promote to the next rung.
-        """
-        level_idx = self.current_levels[combination_idx]
+        for level_idx in range(len(self.levels) - 1, -1, -1):
+            level = self.levels[level_idx]
+            if level.ready:
+                return self._reserve(level.ready.popleft())
+            if level_idx:
+                arm = self.levels[level_idx - 1].take_promotion(self.reduction_factor)
+                if arm is not None:
+                    self.current_levels[arm] = level_idx
+                    return self._reserve(arm)
 
-        if level_idx < 0 or level_idx >= self.num_levels - 1:
-            return
+        if self._unstarted:
+            arm = self._unstarted.popleft()
+            self._stats[arm] = CandidateStats()
+            self.current_levels[arm] = 0
+            return self._reserve(arm)
 
-        stats = self.levels[level_idx][combination_idx]
-        if stats.n >= self.resource_per_level[level_idx]:
-            completed_candidated = self.levels[level_idx].candidates_with_maxed_resource()
-            if len(completed_candidated) >= self.reduction_factor:
-                fraction = 1.0 / self.reduction_factor
-                top_fraction = self.levels[level_idx].top_fraction(fraction)
-                if combination_idx in top_fraction:
-                    self._promote(combination_idx)
-
-    def sample(self) -> int:
-        """
-        Pick a configuration (by index) to sample next. We'll do:
-          1) If there's a rung that has a partially trained config (n < resource for that rung), sample it.
-          2) Else, if rung 0 has capacity and there's a config never added, add it.
-          3) If no more arms are available, return -1.
-        """
-        # 1) Check each rung in order to see if there's a candidate that hasn't used up resource yet.
-        undone = {}
-        for level in reversed(self.levels):
-            candidates_in_progress = level.candidates_in_progress()
-            for arm in candidates_in_progress:
-                undone[arm] = level[arm]
-
-            candidates_done = level.candidates_with_maxed_resource()
-            candidates_done_sorted = sorted(candidates_done, key=lambda idx: level[idx].average_reward, reverse=True)
-            if len(candidates_done_sorted) > 0:
-                self.promote_if_eligible(candidates_done_sorted[0])
-
-        if len(undone) > 0:
-            return ucb1_sampler(list(undone.keys()), list(undone.values()))
-            
-        # 2) If no rung has undone arms, try to add new arms to rung 0 if there's capacity
-        unassigned = np.where(self.current_levels == -1)[0]
-        if len(unassigned) > 0:
-            combo_idx = np.random.choice(unassigned)
-            self._init_to_zero(combo_idx)
-            return combo_idx
-        else:
-            self.is_done = True
-            return -1
+        self.is_done = not self._pending
+        return None
 
     def update(self, combination_idx: int, reward: float) -> None:
-        cur_lvl = self.current_levels[combination_idx]
-        self.levels[cur_lvl][combination_idx].update(reward)
-        self.promote_if_eligible(combination_idx)
+        if combination_idx not in self._pending:
+            raise ValueError(f"arm {combination_idx} has no pending evaluation")
+        self._pending.remove(combination_idx)
+        level = self.levels[self.current_levels[combination_idx]]
+        stats = self._stats[combination_idx]
+        stats.update(reward)
+        if stats.n == level.max_resource:
+            level.complete(combination_idx, self._score(stats))
+        else:
+            level.ready.append(combination_idx)
+
+    def _score(self, stats: CandidateStats) -> float:
+        return stats.latest_reward if self.score_mode == "latest" else stats.mean_reward
 
     def is_done_processing(self) -> bool:
-        if self.max_finished_candidates is None:
-            return self.is_done
-        return self.is_done or len(self.levels[-1].candidates_with_maxed_resource()) >= self.max_finished_candidates
+        return self.is_done
+
+    def recommendation(self) -> tuple[int | None, int]:
+        for level in reversed(self.levels):
+            arm = level.best()
+            if arm is not None:
+                return arm, level.max_resource
+
+        observed = (arm for arm, stats in self._stats.items() if stats.n)
+        arm = max(observed, key=lambda arm: self._score(self._stats[arm]), default=None)
+        return (None, 0) if arm is None else (arm, self._stats[arm].n)
+
 
 class RandomAsynchronousSuccessiveHalvingAlgorithm(BaseOpt):
     def __init__(self, all_combinations: np.ndarray, **kwargs) -> None:
-        super().__init__(all_combinations)
-        self.reduction_factor = 4
-        self.min_resource_r = 4
-        self.max_resource_r = 2048
-        self.early_stopping_rate = 0
-
+        super().__init__(all_combinations, rng=kwargs.get("rng"))
+        self.reduction_factor = kwargs.get("reduction_factor", 4)
+        self.min_resource_r = kwargs.get("min_resource_r", 4)
+        self.max_resource_r = kwargs.get("max_resource_r", 2048)
+        self.early_stopping_rate = kwargs.get("early_stopping_rate", 0)
         self.promoter = LevelPromoter(
             min_resource=self.min_resource_r,
             max_resource=self.max_resource_r,
             reduction_factor=self.reduction_factor,
             early_stopping=self.early_stopping_rate,
-            num_combinations=self.num_arms
+            num_combinations=self.num_arms,
+            rng=self.rng,
+            score_mode=kwargs.get("score_mode", "mean"),
         )
         self.cached_best = None
 
     def sample(self) -> tuple[int, np.ndarray]:
-        idx = self.promoter.sample()
-        if self.promoter.is_done_processing():
-            if self.cached_best is None:
-                self.cached_best = self.best_known_combination()
-            return self.cached_best
-        return idx, self.all_combinations[idx]
-    
+        arm = self.promoter.sample()
+        if arm is not None:
+            return arm, self.all_combinations[arm]
+        if not self.promoter.is_done_processing():
+            raise RuntimeError("all available work is pending feedback")
+        if self.cached_best is None:
+            self.cached_best = self.best_known_combination()
+        return self.cached_best
+
     def update(self, combination_idx: int, reward: float) -> None:
-        self.promoter.update(combination_idx, reward)
+        if self.cached_best is None:
+            self.promoter.update(combination_idx, reward)
 
     def best_known_combination(self) -> tuple[int, np.ndarray]:
-        """
-        Among all rungs, returns the single best config's index and hyperparameter array 
-        (based on highest average reward found so far).
-        """
-        for level in reversed(self.promoter.levels):
-            candidates_won = level.candidates_with_maxed_resource()
-            if not candidates_won:
-                continue
-
-            best_idx = max(candidates_won, key=lambda idx: level[idx].average_reward)
-            return best_idx, self.all_combinations[best_idx]
-
-        return 0, self.all_combinations[0]
+        arm, _ = self.promoter.recommendation()
+        if arm is None:
+            arm = 0
+        return arm, self.all_combinations[arm]
