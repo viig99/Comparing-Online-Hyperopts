@@ -81,7 +81,7 @@ def evaluate_schedule(schedule, scores, durations, budgets, workers: int) -> lis
         return {
             "budget": budget, "resource_used": completed, "elapsed": float(elapsed),
             "recommendation": recommendation, "recommendation_resource": int(fidelity),
-            "simple_regret": regret,
+            "simple_regret": regret, "best": regret is not None and regret <= 1e-12,
         }
 
     while completed < budgets[-1]:

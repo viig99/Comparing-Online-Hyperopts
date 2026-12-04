@@ -19,6 +19,7 @@ def main(argv=None) -> None:
     parser.add_argument("--epsilon", type=float, default=0.005, help="Near-optimal reward gap for bandits")
     parser.add_argument("--workers", type=int, default=4, help="Simulated workers for halving")
     parser.add_argument("--timing", action="store_true", help="Measure sample and update latency for bandits")
+    parser.add_argument("--diagnostics", action="store_true", help="Write separate reward-gap and cost charts")
     parser.add_argument("--output-dir", type=Path, default=Path("eval-results"))
     parser.add_argument("--format", choices=("png", "svg"), default="png")
     parser.add_argument("--no-charts", action="store_true", help="Skip drawing charts")
@@ -61,8 +62,8 @@ def main(argv=None) -> None:
         from evals.charts import write_charts
 
         for path in write_charts(
-            results, args.output_dir, suite=args.suite, epsilon=args.epsilon,
-            timing=args.timing, image_format=args.format,
+            results, args.output_dir, suite=args.suite, timing=args.timing,
+            diagnostics=args.diagnostics, image_format=args.format,
         ):
             print(f"Chart {path}")
     if args.json:

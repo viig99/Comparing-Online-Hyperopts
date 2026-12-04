@@ -7,9 +7,6 @@ import matplotlib.pyplot as plt
 from matplotlib.ticker import PercentFormatter, ScalarFormatter
 import numpy as np
 
-from evals.halving import RESOURCES
-
-
 LABELS = {
     "uniform": "Uniform random",
     "round-robin": "Round robin",
@@ -21,6 +18,15 @@ LABELS = {
     "asha": "ASHA",
     "sync-halving": "Synchronous halving",
     "random-full": "Random full-budget",
+}
+
+SCENARIO_LABELS = {
+    "stationary": "One clearly better arm",
+    "sparse-near-tie": "Rare clicks and two nearly tied arms",
+    "additive": "Additive rewards",
+    "interaction": "Interacting parameters",
+    "predictive": "Early results predict the winner",
+    "late-winner": "The winner starts weak",
 }
 
 COLORS = {
@@ -35,6 +41,8 @@ COLORS = {
     "sync-halving": "#0072b2",
     "random-full": "#697386",
 }
+
+MARKERS = dict(zip(LABELS, "os^DvpPXh*", strict=True))
 
 THEME = {
     "figure.facecolor": "#f7f9fc",
@@ -53,7 +61,7 @@ THEME = {
 
 def _plot_panel(axis, groups, heading, measure, *, percent=False, spread=False):
     budgets = sorted({budget for by_budget in groups.values() for budget in by_budget})
-    for marker, (policy, by_budget) in zip("os^DvpPXh*<", groups.items()):
+    for policy, by_budget in groups.items():
         series = []
         for budget in budgets:
             values = [measure(row) for row in by_budget[budget]]
@@ -64,13 +72,14 @@ def _plot_panel(axis, groups, heading, measure, *, percent=False, spread=False):
         average, lower, upper = np.array(series).T
         baseline = policy in {"uniform", "round-robin", "random-full"}
         axis.plot(
-            budgets, average, color=COLORS[policy], label=LABELS[policy], marker=marker,
-            linestyle="--" if baseline else "-", linewidth=1.7, markersize=4,
+            budgets, average, color=COLORS[policy], label=LABELS[policy], marker=MARKERS[policy],
+            linestyle="--" if baseline else "-", linewidth=2, markersize=5,
         )
         if spread and any(len(rows) > 1 for rows in by_budget.values()):
             axis.fill_between(budgets, lower, upper, color=COLORS[policy], alpha=0.08, linewidth=0)
 
-    axis.set_title(heading, loc="left", pad=9)
+    if heading:
+        axis.set_title(heading, loc="left", pad=9)
     axis.grid(axis="y", color="#e6ebf2", linewidth=0.75)
     axis.set_axisbelow(True)
     axis.set_xscale("log")
@@ -84,6 +93,38 @@ def _plot_panel(axis, groups, heading, measure, *, percent=False, spread=False):
         axis.set_ylim(-0.025, 1.035)
     else:
         axis.set_ylim(bottom=0)
+
+
+def _best_arm_figure(groups, *, label, unit, x_label, path):
+    final_budget = max(next(iter(groups.values())))
+    outcomes = {
+        policy: (sum(row["best"] for row in checkpoints[final_budget]), len(checkpoints[final_budget]))
+        for policy, checkpoints in groups.items()
+    }
+    repeats = next(iter(outcomes.values()))[1]
+    with plt.rc_context(THEME):
+        figure, axis = plt.subplots(figsize=(10.5, 5.35))
+        figure.subplots_adjust(left=0.135, right=0.685, bottom=0.20, top=0.78)
+        figure.text(0.135, 0.945, "Finding the best arm", fontsize=23, weight="bold", va="top")
+        figure.text(0.135, 0.84, f"{label}  ·  {repeats} runs per algorithm", fontsize=12)
+        _plot_panel(axis, groups, None, lambda row: row["best"], percent=True)
+        axis.set_yticks(np.linspace(0, 1, 5))
+        axis.set_ylabel("Runs recommending the true best arm", labelpad=10)
+        axis.set_xlabel(x_label)
+
+        lines = dict(zip(groups, axis.get_lines(), strict=True))
+        ordered = sorted(outcomes, key=lambda policy: (-outcomes[policy][0] / outcomes[policy][1], LABELS[policy]))
+        labels = [f"{LABELS[policy]}  ·  {outcomes[policy][0]}/{outcomes[policy][1]}" for policy in ordered]
+        legend = axis.legend(
+            [lines[policy] for policy in ordered], labels,
+            title=f"Correct picks at {final_budget:,} {unit}", loc="upper left",
+            bbox_to_anchor=(1.04, 1), frameon=False, labelspacing=0.75, borderaxespad=0,
+        )
+        legend.get_title().set_weight("bold")
+        figure.text(0.135, 0.065, "Higher is better. At the same success rate, farther left needs a smaller budget.",
+                    color="#354862", fontsize=10)
+        figure.savefig(path, dpi=155)
+        plt.close(figure)
 
 
 def _figure(groups, panels, *, title, subtitle, x_label, path):
@@ -107,7 +148,7 @@ def _figure(groups, panels, *, title, subtitle, x_label, path):
         plt.close(figure)
 
 
-def write_charts(results, output_dir, *, suite: str, epsilon: float, timing: bool, image_format: str):
+def write_charts(results, output_dir, *, suite: str, timing: bool, diagnostics: bool, image_format: str):
     output_dir.mkdir(parents=True, exist_ok=True)
     scenarios = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
     for row in results:
@@ -115,37 +156,37 @@ def write_charts(results, output_dir, *, suite: str, epsilon: float, timing: boo
 
     paths = []
     for scenario, groups in scenarios.items():
-        label = scenario.replace("-", " ").capitalize()
+        label = SCENARIO_LABELS[scenario]
         first_policy = next(iter(groups.values()))
         repeats = len(next(iter(first_policy.values())))
         path = output_dir / f"{suite}-{scenario}.{image_format}"
-        if suite == "halving":
-            panels = [
-                ("Final-fidelity simple regret ↓", lambda row: row["simple_regret"], {"spread": True}),
-                ("Simulated elapsed time ↓", lambda row: row["elapsed"], {"spread": True}),
-                ("Resource used", lambda row: row["resource_used"], {}),
-                ("Recommendations at full fidelity ↑",
-                 lambda row: row["recommendation_resource"] == RESOURCES[-1], {"percent": True}),
-            ]
-            _figure(
-                groups, panels, title=f"Resource allocation · {label}",
-                subtitle=f"{repeats} paired replicates · Shading shows the middle 50% · Regret starts at first recommendation",
-                x_label="Resource budget (units)", path=path,
-            )
-        else:
-            panels = [
-                ("Recommended arm gap ↓", lambda row: row["simple_regret"], {"spread": True}),
-                ("Cumulative pseudo-regret ↓", lambda row: row["cumulative_pseudo_regret"], {"spread": True}),
-                (f"Recommendations within {epsilon:g} of optimal ↑",
-                 lambda row: row["within_epsilon"], {"percent": True}),
-                ("Distinct arms sampled", lambda row: row["arms_observed"], {}),
-            ]
-            _figure(
-                groups, panels, title=f"Online reward · {label}",
-                subtitle=f"{repeats} paired replicates · Shading shows the middle 50% · Reward is reciprocal click rank",
-                x_label="Impressions", path=path,
-            )
+        resource_suite = suite == "halving"
+        _best_arm_figure(
+            groups,
+            label=label,
+            unit="resource units" if resource_suite else "samples",
+            x_label="Training budget per run (resource units)" if resource_suite else "Samples collected per run",
+            path=path,
+        )
         paths.append(path)
+        if diagnostics:
+            diagnostic_path = output_dir / f"{suite}-{scenario}-diagnostics.{image_format}"
+            if resource_suite:
+                panels = [
+                    ("Reward gap at full fidelity", lambda row: row["simple_regret"], {"spread": True}),
+                    ("Simulated elapsed time", lambda row: row["elapsed"], {"spread": True}),
+                ]
+            else:
+                panels = [
+                    ("Recommended arm reward gap", lambda row: row["simple_regret"], {"spread": True}),
+                    ("Reward lost while testing", lambda row: row["cumulative_pseudo_regret"], {"spread": True}),
+                ]
+            _figure(
+                groups, panels, title=f"Diagnostics · {label}",
+                subtitle=f"{repeats} runs per algorithm · Shading shows the middle 50% of runs",
+                x_label="Resource units" if resource_suite else "Samples", path=diagnostic_path,
+            )
+            paths.append(diagnostic_path)
         if timing and suite == "bandit":
             latency_path = output_dir / f"{suite}-{scenario}-latency.{image_format}"
             _figure(
@@ -156,7 +197,7 @@ def write_charts(results, output_dir, *, suite: str, epsilon: float, timing: boo
                 ],
                 title=f"Optimizer latency · {label}",
                 subtitle=f"{repeats} paired replicates · Shading shows the middle 50% of replicate p95 values",
-                x_label="Impressions", path=latency_path,
+                x_label="Samples", path=latency_path,
             )
             paths.append(latency_path)
     return paths

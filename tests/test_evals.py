@@ -6,6 +6,7 @@ import numpy as np
 
 from evals.__main__ import main
 from evals.bandit import ClickScenario, evaluate_policy, run_bandits
+from evals.charts import write_charts
 from evals.halving import SynchronousSchedule, evaluate_schedule, make_curves, run_halving
 
 
@@ -62,7 +63,23 @@ class BanditEvaluationTests(unittest.TestCase):
             ])
             for file in ("bandit-additive.svg", "bandit-additive-latency.svg"):
                 self.assertIn("<svg", (output / file).read_text(encoding="utf-8"))
+            self.assertFalse((output / "bandit-additive-diagnostics.svg").exists())
             self.assertIn('"cumulative_pseudo_regret"', (output / "results.json").read_text(encoding="utf-8"))
+
+    def test_best_arm_chart_counts_exact_matches_and_keeps_diagnostics_separate(self):
+        rows = [
+            {"scenario": "stationary", "policy": "round-robin", "budget": 100,
+             "best": best, "within_epsilon": True, "simple_regret": gap, "cumulative_pseudo_regret": 0.0}
+            for best, gap in ((True, 0.0), (False, 0.004))
+        ]
+        with TemporaryDirectory() as directory:
+            primary, diagnostics = write_charts(
+                rows, Path(directory), suite="bandit", timing=False, diagnostics=True, image_format="svg",
+            )
+            chart = primary.read_text(encoding="utf-8")
+            self.assertIn("Finding the best arm", chart)
+            self.assertIn("Round robin  ·  1/2", chart)
+            self.assertIn("Reward lost while testing", diagnostics.read_text(encoding="utf-8"))
 
 
 class ResourceEvaluationTests(unittest.TestCase):
@@ -72,8 +89,10 @@ class ResourceEvaluationTests(unittest.TestCase):
         rows = evaluate_schedule(schedule, scores, [1, 2.5], [1, 2, 3, 4, 8], workers=2)
         self.assertEqual([row["resource_used"] for row in rows], [1, 2, 3, 4, 4])
         self.assertIsNone(rows[0]["recommendation"])
+        self.assertFalse(rows[0]["best"])
         self.assertEqual(rows[1]["recommendation"], 0)
         self.assertEqual(rows[-1]["simple_regret"], 0)
+        self.assertTrue(rows[-1]["best"])
         self.assertEqual(rows[-1]["elapsed"], 5)
 
     def test_late_winner_changes_only_early_quality(self):

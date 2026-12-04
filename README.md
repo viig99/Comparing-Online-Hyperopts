@@ -1,6 +1,6 @@
 # Comparing online hyperparameter optimizers
 
-This project evaluates discrete hyperparameter optimizers for two jobs: earning reward while experimenting and recommending a good configuration after a fixed budget. A separate resource-allocation suite evaluates ASHA on synthetic learning curves.
+How many samples does an optimizer need to find the configuration with the highest expected reward? The bandit suite repeats this experiment with different seeds. The halving suite asks the same question with a training budget instead of a sample count.
 
 ## Setup
 
@@ -35,17 +35,17 @@ python -m evals halving --workers 4 --budgets 64 128 256 512 \
   --json eval-results/halving.json
 ```
 
-Each command prints the paths to its PNG charts in `eval-results/`. Use `--format svg` for vector charts, `--output-dir PATH` to choose where charts are written, and `--no-charts --json PATH` for raw results alone. `python test.py` also runs the bandit suite. Use `python -m evals --help` for all options.
+Each command writes one best-arm chart per scenario to `eval-results/`. Use `--format svg` for vector charts, `--output-dir PATH` to change the output directory, and `--no-charts --json PATH` for raw results alone. `python test.py` also runs the bandit suite. Use `python -m evals --help` for all options.
 
 ### Reading the charts
 
-- **Recommended arm gap** is the difference between the optimal arm's expected reward and the recommendation's expected reward at that budget. Tied optimal arms all count as best.
-- **Cumulative pseudo-regret** adds the optimality gap of every configuration served during the run. It measures reward lost while experimenting.
-- **Near-optimal rate** is the fraction of replicates whose recommendation is within `--epsilon` of optimal. **Distinct arms sampled** shows how widely a policy explored.
-- **Latency** charts show p95 for `sample()` and `update()` separately. JSON includes p50, p95, and p99 at each checkpoint, plus the number of Top-Two draws that exhausted their retry limit.
-- **Resource allocation** charts show the final-fidelity gap of the recommendation, simulated elapsed time, spent resource, and the fraction of recommendations backed by a full-budget evaluation. A policy that exhausts its schedule carries its final result and spent resource forward. The random full-budget baseline first recommends an arm after a full evaluation completes.
+A point at **75% after 1,000 samples** means the algorithm recommended the true best arm in three out of four runs at that budget. A sample is one impression, including impressions with no click. The simulator knows each arm's expected reward and credits any arm tied for the highest value.
 
-Each line shows the mean across paired replicates. Where a panel has shading, the band extends from the 25th to the 75th percentile of the seed-level results. Timing depends on the machine. Re-use the seed and NumPy version to replay the reward and policy traces.
+Compare algorithms vertically for a fixed budget, or look for which one reaches a given success rate with fewer samples. Each point scores the current recommendation, so a curve can fall if the algorithm changes its recommendation. The legend gives the exact success count at the largest budget.
+
+The halving charts use training resource units on the horizontal axis. The winner is the arm with the highest reward at full training budget. Runs without a recommendation yet count toward the denominator.
+
+For additional metrics, add `--diagnostics` for separate reward-gap and cost plots, or `--timing` for bandit latency. The JSON export also includes near-optimal results using `--epsilon`, cumulative pseudo-regret, and arm coverage. Reuse the seed and NumPy version to replay the reward and policy traces.
 
 ### Scenarios and policies
 
@@ -58,16 +58,18 @@ The bandit simulator models each impression as no click, a click at rank one, or
 
 ## Example results
 
-### Stationary rewards
+### One clearly better arm
 
-The default eight-replicate run compares all six optimizers with both uniform baselines. The upper panels show the cost of committing at each budget and the cost of the traffic spent getting there.
+This example compares all six optimizers and two baselines over 32 runs each.
 
-![Stationary bandit comparison showing recommendation gap, cumulative pseudo-regret, near-optimal recommendations, and arms sampled](docs/charts/bandit-stationary.png)
+![Percentage of runs recommending the best arm as the sample budget increases from 100 to 5,000](docs/charts/bandit-stationary.png)
+
+At 2,500 samples, plain Thompson recommended the best arm in 30 of 32 runs. Round robin, which gives each arm an equal turn, found it in 18 of 32.
 
 <details>
 <summary>Sparse rewards and optimizer latency</summary>
 
-![Bandit comparison with sparse clicks and nearly tied leading configurations](docs/charts/bandit-sparse-near-tie.png)
+![Best-arm success rate with sparse clicks and two nearly tied leading configurations](docs/charts/bandit-sparse-near-tie.png)
 
 ![Sample and update latency on the stationary task](docs/charts/bandit-stationary-latency.png)
 
@@ -77,7 +79,7 @@ The default eight-replicate run compares all six optimizers with both uniform ba
 
 ### Additive rewards and parameter interactions
 
-The two runs use matched reward draws and the same three policies so the effect of interactions is easier to compare. The charts use the 20-replicate structured benchmark command above.
+The two scenarios use matched reward draws and the same three policies. Each chart shows 20 runs per policy.
 
 ![Additive reward comparison of round robin, plain Thompson, and factorized Thompson](docs/charts/bandit-additive.png)
 
@@ -92,7 +94,19 @@ The two runs use matched reward draws and the same three policies so the effect 
 
 </details>
 
-To refresh these checked-in previews, add `--output-dir docs/charts` to the relevant benchmark commands above. For the stationary and sparse-near-tie previews, run `python -m evals bandit --scenario stationary --scenario sparse-near-tie --timing --output-dir docs/charts`.
+<details>
+<summary>Reproduce the README charts</summary>
+
+```bash
+python -m evals bandit --scenario stationary --scenario sparse-near-tie \
+  --budgets 100 250 500 1000 2500 5000 --repeats 32 --timing --output-dir docs/charts
+python -m evals bandit --scenario additive --scenario interaction \
+  --policy round-robin --policy thompson --policy factorized \
+  --budgets 250 1000 2500 10000 --repeats 20 --seed 42 --output-dir docs/charts
+python -m evals halving --workers 4 --repeats 32 --output-dir docs/charts
+```
+
+</details>
 
 ## Algorithms
 
