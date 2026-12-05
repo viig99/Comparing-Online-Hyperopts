@@ -210,6 +210,30 @@ class HalvingTests(unittest.TestCase):
             sampler.update(arm, 0)
         self.assertEqual(sampler.promoter.levels[-1].completed_scores, {0: 1})
 
+    def test_thompson_continuation_can_recover_an_arm_pruned_on_early_feedback(self):
+        sampler = RandomAsynchronousSuccessiveHalvingAlgorithm(
+            np.array([[0], [1]]), min_resource_r=1, max_resource_r=2, reduction_factor=2,
+            continue_with_thompson=True, rng=np.random.default_rng(42),
+        )
+        for _ in range(3):
+            arm, _ = sampler.sample()
+            sampler.update(arm, 0.4 if arm == 1 else 0.0)
+        self.assertEqual(sampler.best_known_combination()[0], 1)
+
+        arm, _ = sampler.sample()
+        self.assertTrue(sampler.promoter.is_done_processing())
+        self.assertEqual(sampler.best_known_combination()[0], 1)
+        revisited = {arm}
+        sampler.update(arm, 1.0 if arm == 0 else 0.4)
+        for _ in range(100):
+            arm, _ = sampler.sample()
+            revisited.add(arm)
+            sampler.update(arm, 1.0 if arm == 0 else 0.4)
+        self.assertIn(0, revisited)
+        self.assertEqual(sampler.best_known_combination()[0], 0)
+        self.assertEqual(sampler.promoter.levels[0].completed_scores, {0: 0.0, 1: 0.4})
+        self.assertEqual(sampler.promoter.levels[-1].completed_scores, {1: 0.4})
+
     def test_resource_ladder_reaches_requested_cap(self):
         promoter = LevelPromoter(4, 30, 4, 0, 16)
         self.assertEqual(promoter.resource_per_level, [4, 16, 30])

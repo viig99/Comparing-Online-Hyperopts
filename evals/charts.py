@@ -18,6 +18,10 @@ LABELS = {
     "asha": "ASHA",
     "sync-halving": "Synchronous halving",
     "random-full": "Random full-budget",
+    "asha-longer": "ASHA, longer rounds",
+    "asha-thompson": "ASHA + Thompson",
+    "asha-resume": "ASHA + resume",
+    "sync-halving-resume": "Sync halving + resume",
 }
 
 SCENARIO_LABELS = {
@@ -40,9 +44,13 @@ COLORS = {
     "asha": "#6452b9",
     "sync-halving": "#0072b2",
     "random-full": "#697386",
+    "asha-longer": "#0072b2",
+    "asha-thompson": "#007d5c",
+    "asha-resume": "#007d5c",
+    "sync-halving-resume": "#bd572d",
 }
 
-MARKERS = dict(zip(LABELS, "os^DvpPXh*", strict=True))
+MARKERS = dict(zip(LABELS, "os^DvpPXh*<8dh", strict=True))
 
 THEME = {
     "figure.facecolor": "#f7f9fc",

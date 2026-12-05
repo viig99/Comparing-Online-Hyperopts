@@ -7,7 +7,8 @@ from algos.rasha import LevelPromoter
 
 
 CURVE_SCENARIOS = ("predictive", "late-winner")
-RESOURCE_POLICIES = ("asha", "sync-halving", "random-full")
+DEFAULT_RESOURCE_POLICIES = ("asha", "sync-halving", "random-full")
+RESOURCE_POLICIES = (*DEFAULT_RESOURCE_POLICIES, "asha-resume", "sync-halving-resume")
 RESOURCES = (2, 8, 32)
 REDUCTION_FACTOR = 4
 NUM_ARMS = 32
@@ -62,6 +63,53 @@ class SynchronousSchedule:
         return self.incumbent
 
 
+class ResumePrunedSchedule:
+    """Use resource left after halving to resume pruned trials to full fidelity."""
+
+    def __init__(self, schedule: LevelPromoter | SynchronousSchedule, order: list[int], full_resource: int):
+        self.schedule = schedule
+        self.order = order
+        self.full_resource = full_resource
+        self.completed = [0] * len(order)
+        self.pending: set[int] = set()
+        self.ready: deque[int] | None = None
+        self.best_full: tuple[float, int] | None = None
+
+    def sample(self) -> int | None:
+        if self.ready is None:
+            arm = self.schedule.sample()
+            if arm is not None:
+                self.pending.add(arm)
+                return arm
+            if self.pending:
+                return None
+            self.ready = deque(arm for arm in self.order if self.completed[arm] < self.full_resource)
+
+        if not self.ready:
+            return None
+        arm = self.ready.popleft()
+        self.pending.add(arm)
+        return arm
+
+    def update(self, arm: int, reward: float) -> None:
+        self.pending.remove(arm)
+        self.completed[arm] += 1
+        if self.ready is None:
+            self.schedule.update(arm, reward)
+        elif self.completed[arm] < self.full_resource:
+            self.ready.appendleft(arm)
+
+        if self.completed[arm] == self.full_resource:
+            result = (reward, -arm)
+            if self.best_full is None or result > self.best_full:
+                self.best_full = result
+
+    def recommendation(self) -> tuple[int | None, int]:
+        if self.best_full is not None:
+            return -self.best_full[1], self.full_resource
+        return self.schedule.recommendation()
+
+
 def evaluate_schedule(schedule, scores, durations, budgets, workers: int) -> list[dict]:
     """Run a discrete-event simulation with a shared, cumulative resource budget."""
     checkpoints = iter(budgets)
@@ -112,18 +160,21 @@ def run_halving(scenarios, policies, budgets, *, seed: int, repeats: int, worker
     results = []
     for name in scenarios:
         for replicate in range(repeats):
-            instance_seed, order_seed = np.random.SeedSequence([seed, replicate]).spawn(2)
+            instance_seed, order_seed, resume_seed = np.random.SeedSequence([seed, replicate]).spawn(3)
             scores, durations = make_curves(name, np.random.default_rng(instance_seed))
             for policy in policies:
                 rng = np.random.default_rng(order_seed)
-                if policy == "asha":
+                if policy in ("asha", "asha-resume"):
                     schedule = LevelPromoter(
                         RESOURCES[0], RESOURCES[-1], REDUCTION_FACTOR, 0,
                         NUM_ARMS, rng=rng, score_mode="latest",
                     )
                 else:
-                    rungs = RESOURCES if policy == "sync-halving" else RESOURCES[-1:]
+                    rungs = RESOURCES[-1:] if policy == "random-full" else RESOURCES
                     schedule = SynchronousSchedule(list(map(int, rng.permutation(NUM_ARMS))), rungs)
+                if policy in ("asha-resume", "sync-halving-resume"):
+                    resume_order = list(map(int, np.random.default_rng(resume_seed).permutation(NUM_ARMS)))
+                    schedule = ResumePrunedSchedule(schedule, resume_order, RESOURCES[-1])
                 rows = evaluate_schedule(schedule, scores, durations, budgets, workers)
                 results.extend(
                     {"scenario": name, "policy": policy, "replicate": replicate, **row}

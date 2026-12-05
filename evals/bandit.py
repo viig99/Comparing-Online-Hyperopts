@@ -83,6 +83,9 @@ class UniformAllocation(BaseOpt):
         return arm, self.all_combinations[arm]
 
 
+SHORT_ASHA = {"max_resource_r": 64}
+LONGER_ASHA = {"min_resource_r": 16, "max_resource_r": 256}
+
 POLICIES = {
     "uniform": (UniformAllocation, {}),
     "round-robin": (UniformAllocation, {"round_robin": True}),
@@ -93,8 +96,13 @@ POLICIES = {
     "population": (PopulationBasedSearch, {
         "param_values": PARAM_VALUES, "population_size": 16, "ready_at": 20,
     }),
-    "asha": (RandomAsynchronousSuccessiveHalvingAlgorithm, {"max_resource_r": 64}),
+    "asha": (RandomAsynchronousSuccessiveHalvingAlgorithm, SHORT_ASHA),
+    "asha-longer": (RandomAsynchronousSuccessiveHalvingAlgorithm, LONGER_ASHA),
+    "asha-thompson": (RandomAsynchronousSuccessiveHalvingAlgorithm, {
+        **SHORT_ASHA, "continue_with_thompson": True,
+    }),
 }
+DEFAULT_POLICIES = tuple(name for name in POLICIES if name not in ("asha-longer", "asha-thompson"))
 
 
 def evaluate_policy(scenario, policy, draws, budgets, *, epsilon: float, timing: bool = False) -> list[dict]:
@@ -158,7 +166,8 @@ def run_bandits(scenarios, policies, budgets, *, repeats: int, seed: int, epsilo
             policy_seeds = dict(zip(POLICIES, policy_seed.spawn(len(POLICIES))))
             for policy_name in policies:
                 policy_class, settings = POLICIES[policy_name]
-                rng = np.random.default_rng(policy_seeds[policy_name])
+                seed_name = "asha" if policy_name in ("asha-longer", "asha-thompson") else policy_name
+                rng = np.random.default_rng(policy_seeds[seed_name])
                 policy = policy_class(scenario.combinations, rng=rng, **settings)
                 metrics = evaluate_policy(scenario, policy, draws, budgets, epsilon=epsilon, timing=timing)
                 results.extend(

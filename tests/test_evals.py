@@ -4,10 +4,11 @@ import unittest
 
 import numpy as np
 
+from algos.rasha import LevelPromoter
 from evals.__main__ import main
 from evals.bandit import ClickScenario, evaluate_policy, run_bandits
 from evals.charts import write_charts
-from evals.halving import SynchronousSchedule, evaluate_schedule, make_curves, run_halving
+from evals.halving import ResumePrunedSchedule, SynchronousSchedule, evaluate_schedule, make_curves, run_halving
 
 
 class FixedArm:
@@ -53,6 +54,14 @@ class BanditEvaluationTests(unittest.TestCase):
         full = run_bandits(["additive"], ["thompson", "factorized"], [5, 20, 100], **settings)
         subset = run_bandits(["additive"], ["factorized"], [20], **settings)
         self.assertEqual(subset, [row for row in full if row["policy"] == "factorized" and row["budget"] == 20])
+
+    def test_asha_and_thompson_continuation_share_the_same_first_bracket(self):
+        rows = run_bandits(
+            ["stationary"], ["asha", "asha-thompson"], [100, 250],
+            repeats=2, seed=57, epsilon=0.005, timing=False,
+        )
+        original = [row | {"policy": "asha-thompson"} for row in rows if row["policy"] == "asha"]
+        self.assertEqual(original, [row for row in rows if row["policy"] == "asha-thompson"])
 
     def test_cli_writes_svg_and_per_replicate_json(self):
         with TemporaryDirectory() as directory:
@@ -105,10 +114,25 @@ class ResourceEvaluationTests(unittest.TestCase):
         self.assertNotEqual(np.argmax(late[:, 1]), winner)
 
     def test_all_resource_policies_respect_budget_with_parallel_workers(self):
-        policies = ["asha", "sync-halving", "random-full"]
+        policies = ["asha", "sync-halving", "random-full", "asha-resume", "sync-halving-resume"]
         rows = run_halving(["late-winner"], policies, [64, 128], seed=1, repeats=3, workers=4)
-        self.assertEqual(len(rows), 18)
+        self.assertEqual(len(rows), 30)
         for row in rows:
             self.assertLessEqual(row["resource_used"], row["budget"])
             self.assertIn(row["recommendation_resource"], (0, 2, 8, 32))
             self.assertTrue(row["simple_regret"] is None or row["simple_regret"] >= 0)
+
+    def test_resuming_pruned_arms_reuses_previous_resource_and_recovers_late_winner(self):
+        scores = np.array([[0.9, 0.6], [0.1, 1.0]])
+        for schedule in (
+            SynchronousSchedule([0, 1], [1, 2]),
+            LevelPromoter(1, 2, 2, 0, 2, rng=np.random.default_rng(0), score_mode="latest"),
+        ):
+            with self.subTest(schedule=type(schedule).__name__):
+                resumed = ResumePrunedSchedule(schedule, [1, 0], full_resource=2)
+                rows = evaluate_schedule(resumed, scores, [1, 1], [2, 3, 4, 8], workers=2)
+                self.assertEqual([row["resource_used"] for row in rows], [2, 3, 4, 4])
+                self.assertEqual(rows[1]["recommendation"], 0)
+                self.assertEqual(rows[1]["recommendation_resource"], 2)
+                self.assertEqual(rows[2]["recommendation"], 1)
+                self.assertTrue(rows[2]["best"])

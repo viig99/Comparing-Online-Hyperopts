@@ -4,8 +4,8 @@ from pathlib import Path
 
 import numpy as np
 
-from evals.bandit import POLICIES, SCENARIOS, run_bandits
-from evals.halving import CURVE_SCENARIOS, RESOURCE_POLICIES, run_halving
+from evals.bandit import DEFAULT_POLICIES, POLICIES, SCENARIOS, run_bandits
+from evals.halving import CURVE_SCENARIOS, DEFAULT_RESOURCE_POLICIES, RESOURCE_POLICIES, run_halving
 
 
 def main(argv=None) -> None:
@@ -32,15 +32,17 @@ def main(argv=None) -> None:
         parser.error("budgets must be positive")
     if args.suite == "bandit":
         scenario_options, policy_options = SCENARIOS, POLICIES
+        default_policies = DEFAULT_POLICIES
         default_budgets = (250, 1000, 2500)
     else:
         scenario_options, policy_options = CURVE_SCENARIOS, RESOURCE_POLICIES
+        default_policies = DEFAULT_RESOURCE_POLICIES
         default_budgets = (64, 128, 256, 512)
         if args.timing:
             parser.error("--timing is available for bandit; halving reports simulated elapsed time")
 
     scenarios = list(dict.fromkeys(args.scenario or scenario_options))
-    policies = list(dict.fromkeys(args.policy or policy_options))
+    policies = list(dict.fromkeys(args.policy or default_policies))
     if any(name not in scenario_options for name in scenarios):
         parser.error(f"{args.suite} scenarios: {', '.join(scenario_options)}")
     if any(name not in policy_options for name in policies):

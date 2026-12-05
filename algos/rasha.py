@@ -6,6 +6,7 @@ from typing import Literal
 import numpy as np
 
 from algos.base_opt import BaseOpt
+from algos.thompson_sampler import NormalInverseGammaThompsonSampler
 
 
 @dataclass
@@ -157,6 +158,8 @@ class LevelPromoter:
 
 
 class RandomAsynchronousSuccessiveHalvingAlgorithm(BaseOpt):
+    """ASHA with an optional Thompson phase for ongoing stationary feedback."""
+
     def __init__(self, all_combinations: np.ndarray, **kwargs) -> None:
         super().__init__(all_combinations, rng=kwargs.get("rng"))
         self.reduction_factor = kwargs.get("reduction_factor", 4)
@@ -173,6 +176,9 @@ class RandomAsynchronousSuccessiveHalvingAlgorithm(BaseOpt):
             score_mode=kwargs.get("score_mode", "mean"),
         )
         self.cached_best = None
+        self._continuation = None
+        if kwargs.get("continue_with_thompson", False):
+            self._continuation = NormalInverseGammaThompsonSampler(all_combinations, rng=self.rng)
 
     def sample(self) -> tuple[int, np.ndarray]:
         arm = self.promoter.sample()
@@ -180,15 +186,21 @@ class RandomAsynchronousSuccessiveHalvingAlgorithm(BaseOpt):
             return arm, self.all_combinations[arm]
         if not self.promoter.is_done_processing():
             raise RuntimeError("all available work is pending feedback")
+        if self._continuation is not None:
+            return self._continuation.sample()
         if self.cached_best is None:
             self.cached_best = self.best_known_combination()
         return self.cached_best
 
     def update(self, combination_idx: int, reward: float) -> None:
-        if self.cached_best is None:
+        if not self.promoter.is_done_processing():
             self.promoter.update(combination_idx, reward)
+        if self._continuation is not None:
+            self._continuation.update(combination_idx, reward)
 
     def best_known_combination(self) -> tuple[int, np.ndarray]:
+        if self._continuation is not None and self.promoter.is_done_processing():
+            return self._continuation.best_known_combination()
         arm, _ = self.promoter.recommendation()
         if arm is None:
             arm = 0

@@ -108,6 +108,36 @@ python -m evals halving --workers 4 --repeats 32 --output-dir docs/charts
 
 </details>
 
+### Recovering arms that halving pruned early
+
+The original policies are available for comparison. On stationary click feedback, `asha-longer` waits for 16 samples per arm before the first cut and can spend up to 256 on a finalist. `asha-thompson` keeps the original 4, 16, and 64-sample rounds. It updates a Thompson posterior throughout the bracket, then continues sampling from that posterior across all arms, including arms that were pruned.
+
+![Best-arm success for original ASHA, longer ASHA, ASHA with a Thompson continuation, and plain Thompson](docs/charts/halving-recovery/bandit-stationary.png)
+
+At 5,000 samples in the clear-winner case, original ASHA found the winner in 28 of 64 runs. Longer rounds reached 54 of 64. ASHA with Thompson continuation and plain Thompson each reached 63 of 64. The [sparse near-tie chart](docs/charts/halving-recovery/bandit-sparse-near-tie.png) shows how much harder exact identification is when clicks are rare and the reward gap is small.
+
+In the training suite, `asha-resume` and `sync-halving-resume` use leftover budget to resume a seeded random order of pruned trials from their previous checkpoint. A resumed trial is compared with other finalists at full training budget.
+
+![Best-arm success for ordinary and resumed halving when the winner starts weak](docs/charts/halving-recovery/halving-late-winner.png)
+
+At a budget of 512 units, resuming recovered the late winner in 19 of 64 ASHA runs and 20 of 64 synchronous-halving runs. The original schedulers found it in zero runs, and full-budget random search found it in 32. With [predictive early scores](docs/charts/halving-recovery/halving-predictive.png), both ordinary halving policies found the winner in all 64 runs while typically using about a third of the 512-unit cap. Resuming spent the rest of that budget and reached the same result.
+
+<details>
+<summary>Reproduce the halving comparisons</summary>
+
+```bash
+python -m evals bandit --scenario stationary --scenario sparse-near-tie \
+  --policy asha --policy asha-longer --policy asha-thompson --policy thompson \
+  --budgets 500 1000 2500 5000 10000 --repeats 64 --seed 57 \
+  --output-dir docs/charts/halving-recovery --json eval-results/asha-clicks.json
+python -m evals halving --policy asha --policy asha-resume --policy sync-halving \
+  --policy sync-halving-resume --policy random-full --workers 4 \
+  --budgets 64 128 256 512 --repeats 64 --seed 57 \
+  --output-dir docs/charts/halving-recovery --json eval-results/halving-recovery.json
+```
+
+</details>
+
 ## Algorithms
 
 - **UCB1** uses bounded rewards and recommends the best observed mean.
